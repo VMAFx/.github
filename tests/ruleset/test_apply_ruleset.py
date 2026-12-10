@@ -922,9 +922,9 @@ class ApplyRulesetTests(unittest.TestCase):
         )
         with tempfile.TemporaryDirectory() as tmp:
             path = write_json(tmp, "ruleset.json", DECLARED)
-            gh = FakeGh(get_sequence=[live])
+            gh = FakeGh(get_sequence=[live, live])
             rc, _, err = run_main(
-                ["--repo", "VMAFx/.github", "--file", str(path)],
+                ["--repo", "VMAFx/.github", "--file", str(path), "--apply"],
                 gh,
             )
         self.assertEqual(rc, 1)
