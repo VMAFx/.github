@@ -27,7 +27,7 @@
 
 </div>
 
-VMAFx is a fork of [Netflix/vmaf](https://github.com/Netflix/vmaf). Every pull request requires the [Netflix golden check](https://github.com/VMAFx/vmafx/blob/master/.github/workflows/tests-and-quality-gates.yml). It runs Netflix's reference tests when a change touches the scoring path. VMAFx scores on NVIDIA, Intel, AMD and Apple GPUs and compares each GPU version of a metric with the CPU's result: the [exact twins](https://github.com/VMAFx/vmafx/blob/master/docs/development/cross-backend-exact-twins.md) return the same bits, and the rest are held to the [published tolerance](https://github.com/VMAFx/vmafx/blob/master/docs/development/cross-backend-gate.md#tolerance-contract).
+VMAFx is a fork of [Netflix/vmaf](https://github.com/Netflix/vmaf). Every pull request requires the [Netflix golden check](https://github.com/VMAFx/vmafx/blob/master/.github/workflows/tests-and-quality-gates.yml). It runs Netflix's reference tests when a change touches the scoring path. VMAFx has NVIDIA, Intel, AMD and Apple GPU paths. The cross-backend gate currently runs the SYCL `float_ssim` lane against the CPU result: the [exact twins](https://github.com/VMAFx/vmafx/blob/master/docs/development/cross-backend-exact-twins.md) return the same bits, and the rest are held to the [published tolerance](https://github.com/VMAFx/vmafx/blob/master/docs/development/cross-backend-gate.md#tolerance-contract). The [backend table](https://github.com/VMAFx/vmafx/blob/master/docs/backends/index.md) states the measured match per backend.
 
 **[📖 Documentation](https://vmafx.github.io/vmafx/)** · **[🗺️ Roadmap](https://vmafx.github.io/vmafx/roadmap/)** · **[🚀 First score](https://vmafx.github.io/vmafx/getting-started/first-score/)** · **[💬 Discussions](https://github.com/VMAFx/vmafx/discussions)**
 
@@ -36,7 +36,7 @@ VMAFx is a fork of [Netflix/vmaf](https://github.com/Netflix/vmaf). Every pull r
 ## Why VMAFx
 
 - **Correct before fast.** The reference scores don't move. A faster path that changes a score is a bug, not a trade-off.
-- **Checked across vendors.** NVIDIA, Intel, AMD and Apple GPU paths are compared with the CPU reference, and the CPU's SIMD kernels with the scalar code; the [backend table](https://github.com/VMAFx/vmafx/blob/master/docs/backends/index.md) states the measured match per backend.
+- **Checked across vendors.** NVIDIA, Intel, AMD and Apple GPU paths have measured comparisons recorded in the [backend table](https://github.com/VMAFx/vmafx/blob/master/docs/backends/index.md); the cross-backend CI gate currently runs the SYCL `float_ssim` lane against the CPU reference. The CPU's SIMD kernels are compared with the scalar code.
 - **Reproducible and verifiable.** Signed releases, build provenance, SBOMs, and scores that can carry a record of exactly how they were produced.
 - **Upstream-friendly.** We port Netflix's changes and keep the classic `libvmaf` API working for existing users.
 

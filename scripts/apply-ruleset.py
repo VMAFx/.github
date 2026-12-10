@@ -21,6 +21,7 @@ from typing import Any, TextIO
 TOP_LEVEL_KEYS = ("name", "target", "enforcement", "conditions", "bypass_actors")
 HISTORY_PAGE = 100
 MAX_HISTORY_PAGES = 10
+MAX_RULESET_RULES = 1000
 GH_JSON_ERRORS = (ValueError, RecursionError)
 
 
@@ -29,7 +30,7 @@ class GhError(Exception):
 
 
 def run_gh(args: list[str], stdin: str | None = None) -> str:
-    """Run ``gh`` with a bounded wait, replacing invalid UTF-8 in output with U+FFFD."""
+    """Run ``gh`` with a bounded wait; decode stdout strictly and stderr with U+FFFD."""
     cmd = ["gh", *args]
     try:
         result = subprocess.run(
@@ -44,7 +45,10 @@ def run_gh(args: list[str], stdin: str | None = None) -> str:
     if result.returncode != 0:
         stderr = result.stderr.decode("utf-8", errors="replace")
         raise GhError(f"command: {cmd!r}\nstderr: {stderr.strip()}")
-    return result.stdout.decode("utf-8", errors="replace")
+    try:
+        return result.stdout.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise GhError(f"command: {cmd!r}\nstdout is not valid UTF-8: {exc}") from exc
 
 
 def _compact(value: Any) -> str:
@@ -52,7 +56,23 @@ def _compact(value: Any) -> str:
 
 
 def _rules_by_type(rules: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    if len(rules) > MAX_RULESET_RULES:
+        raise GhError(f"ruleset has more than {MAX_RULESET_RULES} rules")
     return {rule["type"]: rule for rule in rules}
+
+
+def _rules_by_type_list(
+    rules: list[dict[str, Any]],
+) -> dict[str, list[dict[str, Any]]]:
+    """Group rules by type without dropping repeated types."""
+    if len(rules) > MAX_RULESET_RULES:
+        raise GhError(f"ruleset has more than {MAX_RULESET_RULES} rules")
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for rule in rules:
+        rule_type = rule.get("type")
+        if isinstance(rule_type, str):
+            grouped.setdefault(rule_type, []).append(rule)
+    return grouped
 
 
 def validate_declared(data: Any) -> list[str]:
@@ -69,6 +89,8 @@ def validate_declared(data: Any) -> list[str]:
 def _rule_shape_errors(rules: Any) -> list[str]:
     if not isinstance(rules, list):
         return ["rules must be a list"]
+    if len(rules) > MAX_RULESET_RULES:
+        return [f"rules must contain at most {MAX_RULESET_RULES} entries"]
     errors: list[str] = []
     for index, rule in enumerate(rules):
         if not isinstance(rule, dict):
@@ -130,6 +152,7 @@ def fetch_history_ids(gh: Callable[..., str], repo: str, ruleset_id: int) -> set
     """Read complete history or fail when the page limit prevents verification."""
     path = f"repos/{repo}/rulesets/{ruleset_id}/history?per_page={HISTORY_PAGE}"
     ids: set[int] = set()
+    entries = 0
     for page in range(1, MAX_HISTORY_PAGES + 1):
         raw = gh(["api", f"{path}&page={page}"])
         data = _load_gh_json(raw, f"ruleset history page {page}")
@@ -139,12 +162,15 @@ def fetch_history_ids(gh: Callable[..., str], repo: str, ruleset_id: int) -> set
             )
         if len(data) > HISTORY_PAGE:
             raise GhError(f"ruleset history page {page} exceeds {HISTORY_PAGE} entries")
+        entries += len(data)
         for entry in data:
             version = entry.get("version_id") if isinstance(entry, dict) else None
             if not isinstance(version, int) or isinstance(version, bool):
                 raise GhError("ruleset history entry without an integer version_id")
             ids.add(version)
         if len(data) < HISTORY_PAGE:
+            if len(ids) != entries:
+                raise GhError("ruleset history repeated a version across pages")
             return ids
     raise GhError(f"history longer than {MAX_HISTORY_PAGES} pages")
 
@@ -183,6 +209,20 @@ def _merged_rule(
 
 def merge_ruleset(live: dict[str, Any], declared: dict[str, Any]) -> dict[str, Any]:
     """Build the desired payload: file top-level fields plus merged rules."""
+    declared_groups = _rules_by_type_list(declared["rules"])
+    live_groups = _rules_by_type_list(live.get("rules", []))
+    for rule_type, file_rules in declared_groups.items():
+        if len(file_rules) > 1:
+            raise GhError(
+                f"more than one declared rule of type {rule_type}; "
+                "refusing to merge an ambiguous ruleset"
+            )
+    for rule_type, live_rules in live_groups.items():
+        if rule_type in declared_groups and len(live_rules) > 1:
+            raise GhError(
+                f"more than one live rule of type {rule_type}; "
+                "refusing to merge an ambiguous ruleset"
+            )
     declared_map = _rules_by_type(declared["rules"])
     live_map = _rules_by_type(live.get("rules", []))
     merged_rules: list[dict[str, Any]] = []
@@ -258,25 +298,37 @@ def _rule_params(rule: dict[str, Any]) -> dict[str, Any]:
 
 
 def _live_only_readback_errors(
-    readback_map: dict[str, dict[str, Any]],
+    readback: dict[str, Any],
     declared: dict[str, Any],
     live: dict[str, Any],
 ) -> list[str]:
     errors: list[str] = []
     declared_types = {rule["type"] for rule in declared.get("rules", [])}
+    readback_groups = _rules_by_type_list(readback.get("rules", []))
     for rule in live.get("rules", []):
         rule_type = rule.get("type")
         if not isinstance(rule_type, str) or rule_type in declared_types:
             continue
-        if rule_type not in readback_map:
-            errors.append(
-                f"rule {rule_type}: live-only rule from the snapshot missing after read-back"
-            )
+        candidates = readback_groups.get(rule_type, [])
+        match = next(
+            (
+                index
+                for index, candidate in enumerate(candidates)
+                if _rule_params(candidate) == _rule_params(rule)
+            ),
+            None,
+        )
+        if match is None:
+            if not candidates:
+                errors.append(
+                    f"rule {rule_type}: live-only rule from the snapshot missing after read-back"
+                )
+            else:
+                errors.append(
+                    f"rule {rule_type}: live-only parameters changed after read-back"
+                )
             continue
-        if _rule_params(readback_map[rule_type]) != _rule_params(rule):
-            errors.append(
-                f"rule {rule_type}: live-only parameters changed after read-back"
-            )
+        del candidates[match]
     return errors
 
 
@@ -321,14 +373,17 @@ def readback_errors(
         for param, expected in file_params.items():
             if rb_params.get(param) != expected:
                 errors.append(f"rule {rule_type}: parameter {param} read-back mismatch")
-    errors.extend(_live_only_readback_errors(readback_map, declared, live))
+    errors.extend(_live_only_readback_errors(readback, declared, live))
     errors.extend(_live_only_param_errors(readback_map, declared, live))
     return errors
 
 
 def _print_kept_live_rules(live: dict[str, Any], declared: dict[str, Any]) -> None:
+    live_rules = live.get("rules", [])
+    if len(live_rules) > MAX_RULESET_RULES:
+        raise GhError(f"ruleset has more than {MAX_RULESET_RULES} rules")
     declared_types = {rule["type"] for rule in declared.get("rules", [])}
-    for rule in live.get("rules", []):
+    for rule in live_rules:
         rule_type = rule.get("type")
         if isinstance(rule_type, str) and rule_type not in declared_types:
             print(f"kept live rule not in the file: {rule_type}")
