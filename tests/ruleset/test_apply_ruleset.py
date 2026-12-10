@@ -240,6 +240,8 @@ def run_fake_cli_child(
 
 class LoadGhJsonTests(unittest.TestCase):
     def test_parser_failures_keep_cause(self) -> None:
+        if not hasattr(sys, "set_int_max_str_digits"):
+            self.skipTest("sys.set_int_max_str_digits needs Python 3.10.7")
         self.addCleanup(sys.set_int_max_str_digits, sys.get_int_max_str_digits())
         sys.set_int_max_str_digits(4300)
         for body, cause in (
@@ -818,6 +820,14 @@ class ApplyRulesetTests(unittest.TestCase):
         self.assertEqual(ids, set(range(101)))
         self.assertEqual(gh.history.call_args_list, [call(1), call(2)])
 
+    def test_history_version_repeated_across_pages_fails(self) -> None:
+        gh = FakeGh(history_sequence=[list(range(100)), [99, 100]])
+        with self.assertRaisesRegex(
+            apply_ruleset.GhError, "^ruleset history repeated a version across pages$"
+        ):
+            apply_ruleset.fetch_history_ids(gh, "VMAFx/.github", 7)
+        self.assertEqual(gh.history.call_args_list, [call(1), call(2)])
+
     def test_reports_new_version_on_second_history_page(self) -> None:
         first_page = list(range(100))
         gh = FakeGh(
@@ -901,6 +911,25 @@ class ApplyRulesetTests(unittest.TestCase):
             types = {rule["type"] for rule in payload["rules"]}
             self.assertIn("creation", types)
             self.assertIn("kept live rule not in the file: creation", out)
+
+    def test_merge_refuses_multiple_live_rules_of_a_declared_type(self) -> None:
+        live = json.loads(json.dumps(LIVE))
+        live["rules"].append(
+            {
+                "type": "pull_request",
+                "parameters": {"required_approving_review_count": 1},
+            }
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            path = write_json(tmp, "ruleset.json", DECLARED)
+            gh = FakeGh(get_sequence=[live, live])
+            rc, _, err = run_main(
+                ["--repo", "VMAFx/.github", "--file", str(path), "--apply"],
+                gh,
+            )
+        self.assertEqual(rc, 1)
+        self.assertIn("more than one live rule of type pull_request", err)
+        self.assertEqual(gh.put.call_count, 0)
 
     def test_already_matching_writes_nothing(self) -> None:
         merged = merged_live()
@@ -1039,6 +1068,31 @@ class ApplyRulesetTests(unittest.TestCase):
             1,
         )
 
+    def test_readback_accepts_two_live_only_rules_of_one_type(self) -> None:
+        live = json.loads(json.dumps(LIVE))
+        live["rules"].extend(
+            [
+                {
+                    "type": "commit_message_pattern",
+                    "parameters": {"pattern": "^first"},
+                },
+                {
+                    "type": "commit_message_pattern",
+                    "parameters": {"pattern": "^second"},
+                },
+            ]
+        )
+        merged = apply_ruleset.merge_ruleset(live, DECLARED)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = write_json(tmp, "ruleset.json", DECLARED)
+            gh = FakeGh(get_sequence=[live, live, merged])
+            rc, _, err = run_main(
+                ["--repo", "VMAFx/.github", "--file", str(path), "--apply"],
+                gh,
+            )
+        self.assertEqual(rc, 0, msg=err)
+        self.assertEqual(err, WRITING)
+
     def test_readback_lost_live_only_parameter_on_declared_rule_fails(self) -> None:
         readback = merged_live()
         pull_request = next(r for r in readback["rules"] if r["type"] == "pull_request")
@@ -1118,8 +1172,12 @@ class RunGhTests(unittest.TestCase):
     def test_invalid_utf8_stdout(self) -> None:
         cmd = ["gh", "api", "test"]
         result = subprocess.CompletedProcess(cmd, 0, b'{"name": "\xff"}', b"")
-        with patch.object(subprocess, "run", return_value=result):
-            self.assertEqual(apply_ruleset.run_gh(cmd[1:]), '{"name": "\ufffd"}')
+        with (
+            patch.object(subprocess, "run", return_value=result),
+            self.assertRaises(apply_ruleset.GhError) as raised,
+        ):
+            apply_ruleset.run_gh(cmd[1:])
+        self.assertIn("stdout is not valid UTF-8", str(raised.exception))
 
     def test_invalid_utf8_stderr(self) -> None:
         cmd = ["gh", "api", "test"]

@@ -46,6 +46,22 @@ intended state from the ruleset history, then re-run the apply.
 gh api repos/{owner}/{repo}/rulesets/{ruleset_id}/history/{version_id}
 ```
 
+If the history read itself fails after a `PUT`, no version ID is reported.
+List the full history, compare the newest entries with the diff the run
+printed, and restore the version that matches the intended state before
+re-running:
+
+```bash
+gh api --paginate "repos/{owner}/{repo}/rulesets/{ruleset_id}/history?per_page=100"
+```
+
+Run only one apply at a time. The script re-reads the ruleset immediately
+before the `PUT` and aborts when the snapshot changed, but the update endpoint
+has no conditional write: a second writer can still add a rule in the short
+interval between that check and the `PUT`. The history check then reports two
+new versions but does not restore the lost rule. If that happens, inspect both
+reported versions and restore the rule from the version that still contains it.
+
 [update]: https://docs.github.com/en/rest/repos/rules#update-a-repository-ruleset
 
 ## Reference
