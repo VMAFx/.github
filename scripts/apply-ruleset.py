@@ -29,7 +29,7 @@ class GhError(Exception):
 
 
 def run_gh(args: list[str], stdin: str | None = None) -> str:
-    """Run ``gh`` with a bounded wait, replacing invalid UTF-8 in output with U+FFFD."""
+    """Run ``gh`` with a bounded wait; decode stdout strictly and stderr with U+FFFD."""
     cmd = ["gh", *args]
     try:
         result = subprocess.run(
