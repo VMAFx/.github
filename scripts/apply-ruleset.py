@@ -21,6 +21,7 @@ from typing import Any, TextIO
 TOP_LEVEL_KEYS = ("name", "target", "enforcement", "conditions", "bypass_actors")
 HISTORY_PAGE = 100
 MAX_HISTORY_PAGES = 10
+MAX_RULESET_RULES = 1000
 GH_JSON_ERRORS = (ValueError, RecursionError)
 
 
@@ -55,6 +56,8 @@ def _compact(value: Any) -> str:
 
 
 def _rules_by_type(rules: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    if len(rules) > MAX_RULESET_RULES:
+        raise GhError(f"ruleset has more than {MAX_RULESET_RULES} rules")
     return {rule["type"]: rule for rule in rules}
 
 
@@ -62,6 +65,8 @@ def _rules_by_type_list(
     rules: list[dict[str, Any]],
 ) -> dict[str, list[dict[str, Any]]]:
     """Group rules by type without dropping repeated types."""
+    if len(rules) > MAX_RULESET_RULES:
+        raise GhError(f"ruleset has more than {MAX_RULESET_RULES} rules")
     grouped: dict[str, list[dict[str, Any]]] = {}
     for rule in rules:
         rule_type = rule.get("type")
@@ -84,6 +89,8 @@ def validate_declared(data: Any) -> list[str]:
 def _rule_shape_errors(rules: Any) -> list[str]:
     if not isinstance(rules, list):
         return ["rules must be a list"]
+    if len(rules) > MAX_RULESET_RULES:
+        return [f"rules must contain at most {MAX_RULESET_RULES} entries"]
     errors: list[str] = []
     for index, rule in enumerate(rules):
         if not isinstance(rule, dict):
@@ -372,8 +379,11 @@ def readback_errors(
 
 
 def _print_kept_live_rules(live: dict[str, Any], declared: dict[str, Any]) -> None:
+    live_rules = live.get("rules", [])
+    if len(live_rules) > MAX_RULESET_RULES:
+        raise GhError(f"ruleset has more than {MAX_RULESET_RULES} rules")
     declared_types = {rule["type"] for rule in declared.get("rules", [])}
-    for rule in live.get("rules", []):
+    for rule in live_rules:
         rule_type = rule.get("type")
         if isinstance(rule_type, str) and rule_type not in declared_types:
             print(f"kept live rule not in the file: {rule_type}")

@@ -265,6 +265,27 @@ class LoadGhJsonTests(unittest.TestCase):
 
 
 class ApplyRulesetTests(unittest.TestCase):
+    def test_declared_rules_are_capped(self) -> None:
+        oversized = {
+            **DECLARED,
+            "rules": [{"type": "deletion"}] * (apply_ruleset.MAX_RULESET_RULES + 1),
+        }
+        expected = (
+            f"rules must contain at most {apply_ruleset.MAX_RULESET_RULES} entries"
+        )
+        self.assertEqual(apply_ruleset.validate_declared(oversized), [expected])
+
+    def test_live_rules_are_capped(self) -> None:
+        oversized = {
+            **LIVE,
+            "rules": [{"type": "deletion"}] * (apply_ruleset.MAX_RULESET_RULES + 1),
+        }
+        with self.assertRaisesRegex(
+            apply_ruleset.GhError,
+            f"^ruleset has more than {apply_ruleset.MAX_RULESET_RULES} rules$",
+        ):
+            apply_ruleset.merge_ruleset(oversized, DECLARED)
+
     def test_dry_run_reports_and_writes_nothing(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             path = write_json(tmp, "ruleset.json", DECLARED)

@@ -71,6 +71,8 @@ reported versions and restore the rule from the version that still contains it.
 - Rules and rule parameters that exist only on the live GitHub ruleset are
   kept. The apply step adds or updates what the file declares without
   weakening stricter live settings that the file omits.
+- Declared, live, and read-back rulesets are capped at 1000 rules; larger
+  payloads are rejected before any rule traversal.
 - You need the `gh` CLI authenticated with administration permission on the
   repository.
 - Tests: `python3 -B -m unittest discover -s tests/ruleset -t .`
