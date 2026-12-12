@@ -1263,6 +1263,51 @@ class EmitTests(unittest.TestCase):
                 os.write(writer, b"x")
             self.assertFalse(apply_ruleset._emit(stream, "x"))
 
+    @unittest.skipUnless(os.name == "posix", "blocking pipe deadline requires POSIX")
+    def test_stalled_blocking_pipe_returns_false_within_deadline(self) -> None:
+        script = """
+import importlib.util
+import io
+import os
+import sys
+import time
+
+spec = importlib.util.spec_from_file_location("apply_ruleset", sys.argv[1])
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+
+reader, writer = os.pipe()
+stream = io.TextIOWrapper(
+    io.BufferedWriter(io.FileIO(writer, "w")), encoding="utf-8", newline="\\n"
+)
+os.set_blocking(writer, False)
+chunk = b"x" * 65536
+while True:
+    try:
+        os.write(writer, chunk)
+    except BlockingIOError:
+        break
+os.set_blocking(writer, True)
+stream.write("earlier ")
+
+started = time.monotonic()
+result = module._emit(stream, "pointer")
+elapsed = time.monotonic() - started
+os.write(1, f"{result} {elapsed:.2f}\\n".encode())
+os._exit(0)
+"""
+        completed = subprocess.run(
+            [sys.executable, "-I", "-B", "-c", script, str(SCRIPT_PATH)],
+            capture_output=True,
+            text=True,
+            timeout=8,
+            check=False,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        result, elapsed = completed.stdout.split()
+        self.assertEqual(result, "False")
+        self.assertLess(float(elapsed), 2.0, f"emit took {elapsed}s")
+
     def test_pipe_with_room_delivers_exact_line(self) -> None:
         reader, writer = os.pipe()
         text = "history pointer"
