@@ -11,8 +11,10 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import select
 import subprocess
 import sys
+import time
 import traceback
 from collections.abc import Callable
 from pathlib import Path
@@ -23,6 +25,7 @@ HISTORY_PAGE = 100
 MAX_HISTORY_PAGES = 10
 MAX_RULESET_RULES = 1000
 GH_JSON_ERRORS = (ValueError, RecursionError)
+EMIT_TIMEOUT_SECONDS = 1.0
 
 
 class GhError(Exception):
@@ -458,25 +461,73 @@ def _emit_text(stream: TextIO, text: str) -> bool:
         return False
 
 
-def _emit_descriptor(stream: TextIO, fd: int, text: str) -> bool:
-    try:
-        if getattr(stream, "closed", False) is True:
+def _write_descriptor(fd: int, data: bytes, *, deadline: float, wait: bool) -> bool:
+    view = memoryview(data)
+    while view:
+        try:
+            written = os.write(fd, view)
+        except BlockingIOError:
+            if not wait:
+                return False
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            poller = select.poll()
+            poller.register(fd, select.POLLOUT)
+            if not poller.poll(max(1, int(remaining * 1000))):
+                return False
+            continue
+        except InterruptedError:
+            continue
+        if written is None or written <= 0:
             return False
+        view = view[written:]
+    return True
+
+
+def _emit_descriptor_blocking(stream: TextIO, fd: int, data: bytes) -> bool:
+    try:
         stream.flush()
-        raw_encoding = getattr(stream, "encoding", None)
-        encoding = (
-            raw_encoding if isinstance(raw_encoding, str) and raw_encoding else "utf-8"
-        )
-        data = (text + "\n").encode(encoding, errors="backslashreplace")
         view = memoryview(data)
         for _ in range(len(data)):
             written = os.write(fd, view)
-            if written <= 0:
+            if written is None or written <= 0:
                 return False
             view = view[written:]
             if not view:
                 return True
         return not view
+    except Exception:  # noqa: BLE001 - the pre-PUT pointer survives a failed report
+        return False
+
+
+def _emit_descriptor(stream: TextIO, fd: int, text: str) -> bool:
+    try:
+        if getattr(stream, "closed", False) is True:
+            return False
+        raw_encoding = getattr(stream, "encoding", None)
+        encoding = (
+            raw_encoding if isinstance(raw_encoding, str) and raw_encoding else "utf-8"
+        )
+        data = (text + "\n").encode(encoding, errors="backslashreplace")
+        if os.name != "posix":
+            return _emit_descriptor_blocking(stream, fd, data)
+        deadline = time.monotonic() + EMIT_TIMEOUT_SECONDS
+        try:
+            blocking = os.get_blocking(fd)
+            if blocking:
+                os.set_blocking(fd, False)
+        except OSError:
+            return _emit_descriptor_blocking(stream, fd, data)
+        try:
+            stream.flush()
+            return _write_descriptor(fd, data, deadline=deadline, wait=blocking)
+        finally:
+            if blocking:
+                try:
+                    os.set_blocking(fd, True)
+                except OSError:
+                    pass
     except Exception:  # noqa: BLE001 - the pre-PUT pointer survives a failed report
         return False
 
@@ -679,14 +730,53 @@ def _cli(argv: list[str]) -> int:
         return 1
 
 
+def _flush_stream(stream: TextIO | None) -> bool:
+    try:
+        if stream is None or stream.closed:
+            return False
+    except Exception:  # noqa: BLE001 - a broken stream is a failed flush
+        return False
+    try:
+        fd = stream.fileno()
+    except Exception:  # noqa: BLE001 - non-descriptor streams flush through text I/O
+        try:
+            stream.flush()
+            return True
+        except Exception:  # noqa: BLE001 - either stream can fail during settlement
+            return False
+    if os.name != "posix":
+        try:
+            stream.flush()
+            return True
+        except Exception:  # noqa: BLE001 - either stream can fail during settlement
+            return False
+    blocking = False
+    try:
+        blocking = os.get_blocking(fd)
+        if blocking:
+            os.set_blocking(fd, False)
+    except OSError:
+        try:
+            stream.flush()
+            return True
+        except Exception:  # noqa: BLE001 - either stream can fail during settlement
+            return False
+    try:
+        stream.flush()
+        return True
+    except Exception:  # noqa: BLE001 - either stream can fail during settlement
+        return False
+    finally:
+        if blocking:
+            try:
+                os.set_blocking(fd, True)
+            except OSError:
+                pass
+
+
 def _settle_streams(status: int) -> int:
     for stream in (sys.stdout, sys.stderr):
-        try:
-            if stream is None or stream.closed:
-                status = status or 1
-            else:
-                stream.flush()
-        except Exception:  # noqa: BLE001 - either stream can fail during settlement
+        if not _flush_stream(stream):
             status = status or 1
     return status
 
