@@ -1278,7 +1278,7 @@ spec.loader.exec_module(module)
 
 reader, writer = os.pipe()
 stream = io.TextIOWrapper(
-    io.BufferedWriter(io.FileIO(writer, "w")), encoding="utf-8", newline="\n"
+    io.BufferedWriter(io.FileIO(writer, "w")), encoding="utf-8", newline="\\n"
 )
 os.set_blocking(writer, False)
 chunk = b"x" * 65536
