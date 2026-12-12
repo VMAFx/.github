@@ -1306,7 +1306,7 @@ os._exit(0)
         self.assertEqual(completed.returncode, 0, completed.stderr)
         result, elapsed = completed.stdout.split()
         self.assertEqual(result, "False")
-        self.assertLess(float(elapsed), 4.0)
+        self.assertLess(float(elapsed), 2.0, f"emit took {elapsed}s")
 
     def test_pipe_with_room_delivers_exact_line(self) -> None:
         reader, writer = os.pipe()

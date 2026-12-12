@@ -463,7 +463,7 @@ def _emit_text(stream: TextIO, text: str) -> bool:
 
 
 def _flush_with_deadline(stream: TextIO | None, timeout: float) -> bool:
-    if stream is None:
+    if stream is None or timeout <= 0:
         return False
     try:
         if stream.closed:
@@ -488,16 +488,16 @@ def _flush_with_deadline(stream: TextIO | None, timeout: float) -> bool:
     return bool(result and result[0])
 
 
-def _write_descriptor(fd: int, data: bytes, *, deadline: float, wait: bool) -> bool:
+def _write_descriptor(fd: int, data: bytes, *, deadline: float) -> bool:
     view = memoryview(data)
     while view:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
         try:
             written = os.write(fd, view)
         except BlockingIOError:
-            if not wait:
-                return False
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
+            if os.name != "posix":
                 return False
             poller = select.poll()
             poller.register(fd, select.POLLOUT)
@@ -512,19 +512,28 @@ def _write_descriptor(fd: int, data: bytes, *, deadline: float, wait: bool) -> b
     return True
 
 
-def _write_descriptor_blocking(fd: int, data: bytes) -> bool:
-    try:
-        view = memoryview(data)
-        for _ in range(len(data)):
-            written = os.write(fd, view)
-            if written is None or written <= 0:
-                return False
-            view = view[written:]
-            if not view:
-                return True
-        return not view
-    except Exception:  # noqa: BLE001 - the pre-PUT pointer survives a failed report
+def _write_descriptor_with_deadline(fd: int, data: bytes, deadline: float) -> bool:
+    if deadline <= time.monotonic():
         return False
+    result: list[bool] = []
+
+    def write() -> None:
+        try:
+            result.append(_write_descriptor(fd, data, deadline=deadline))
+        except Exception:  # noqa: BLE001 - a failed report must not escape the thread
+            result.append(False)
+
+    # The raw write may block inside the kernel and cannot be interrupted
+    # portably. Keep the caller bounded; the daemon thread dies with the
+    # process when the caller exits after a failed report.
+    thread = threading.Thread(target=write, daemon=True)
+    thread.start()
+    remaining = deadline - time.monotonic()
+    if remaining > 0:
+        thread.join(remaining)
+    if thread.is_alive():
+        return False
+    return bool(result and result[0])
 
 
 def _emit_descriptor(stream: TextIO, fd: int, text: str) -> bool:
@@ -536,25 +545,10 @@ def _emit_descriptor(stream: TextIO, fd: int, text: str) -> bool:
             raw_encoding if isinstance(raw_encoding, str) and raw_encoding else "utf-8"
         )
         data = (text + "\n").encode(encoding, errors="backslashreplace")
-        if not _flush_with_deadline(stream, EMIT_TIMEOUT_SECONDS):
-            return False
-        if os.name != "posix":
-            return _write_descriptor_blocking(fd, data)
         deadline = time.monotonic() + EMIT_TIMEOUT_SECONDS
-        try:
-            blocking = os.get_blocking(fd)
-            if blocking:
-                os.set_blocking(fd, False)
-        except OSError:
+        if not _flush_with_deadline(stream, deadline - time.monotonic()):
             return False
-        try:
-            return _write_descriptor(fd, data, deadline=deadline, wait=blocking)
-        finally:
-            if blocking:
-                try:
-                    os.set_blocking(fd, True)
-                except OSError:
-                    pass
+        return _write_descriptor_with_deadline(fd, data, deadline)
     except Exception:  # noqa: BLE001 - the pre-PUT pointer survives a failed report
         return False
 
