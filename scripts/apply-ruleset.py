@@ -14,6 +14,7 @@ import os
 import select
 import subprocess
 import sys
+import threading
 import time
 import traceback
 from collections.abc import Callable
@@ -461,6 +462,32 @@ def _emit_text(stream: TextIO, text: str) -> bool:
         return False
 
 
+def _flush_with_deadline(stream: TextIO | None, timeout: float) -> bool:
+    if stream is None:
+        return False
+    try:
+        if stream.closed:
+            return False
+    except Exception:  # noqa: BLE001 - a broken stream is a failed flush
+        return False
+    target = stream
+    result: list[bool] = []
+
+    def flush() -> None:
+        try:
+            target.flush()
+            result.append(True)
+        except Exception:  # noqa: BLE001 - a failed flush is a failed report
+            result.append(False)
+
+    thread = threading.Thread(target=flush, daemon=True)
+    thread.start()
+    thread.join(timeout)
+    if thread.is_alive():
+        return False
+    return bool(result and result[0])
+
+
 def _write_descriptor(fd: int, data: bytes, *, deadline: float, wait: bool) -> bool:
     view = memoryview(data)
     while view:
@@ -485,9 +512,8 @@ def _write_descriptor(fd: int, data: bytes, *, deadline: float, wait: bool) -> b
     return True
 
 
-def _emit_descriptor_blocking(stream: TextIO, fd: int, data: bytes) -> bool:
+def _write_descriptor_blocking(fd: int, data: bytes) -> bool:
     try:
-        stream.flush()
         view = memoryview(data)
         for _ in range(len(data)):
             written = os.write(fd, view)
@@ -510,17 +536,18 @@ def _emit_descriptor(stream: TextIO, fd: int, text: str) -> bool:
             raw_encoding if isinstance(raw_encoding, str) and raw_encoding else "utf-8"
         )
         data = (text + "\n").encode(encoding, errors="backslashreplace")
+        if not _flush_with_deadline(stream, EMIT_TIMEOUT_SECONDS):
+            return False
         if os.name != "posix":
-            return _emit_descriptor_blocking(stream, fd, data)
+            return _write_descriptor_blocking(fd, data)
         deadline = time.monotonic() + EMIT_TIMEOUT_SECONDS
         try:
             blocking = os.get_blocking(fd)
             if blocking:
                 os.set_blocking(fd, False)
         except OSError:
-            return _emit_descriptor_blocking(stream, fd, data)
+            return False
         try:
-            stream.flush()
             return _write_descriptor(fd, data, deadline=deadline, wait=blocking)
         finally:
             if blocking:
@@ -730,53 +757,9 @@ def _cli(argv: list[str]) -> int:
         return 1
 
 
-def _flush_stream(stream: TextIO | None) -> bool:
-    try:
-        if stream is None or stream.closed:
-            return False
-    except Exception:  # noqa: BLE001 - a broken stream is a failed flush
-        return False
-    try:
-        fd = stream.fileno()
-    except Exception:  # noqa: BLE001 - non-descriptor streams flush through text I/O
-        try:
-            stream.flush()
-            return True
-        except Exception:  # noqa: BLE001 - either stream can fail during settlement
-            return False
-    if os.name != "posix":
-        try:
-            stream.flush()
-            return True
-        except Exception:  # noqa: BLE001 - either stream can fail during settlement
-            return False
-    blocking = False
-    try:
-        blocking = os.get_blocking(fd)
-        if blocking:
-            os.set_blocking(fd, False)
-    except OSError:
-        try:
-            stream.flush()
-            return True
-        except Exception:  # noqa: BLE001 - either stream can fail during settlement
-            return False
-    try:
-        stream.flush()
-        return True
-    except Exception:  # noqa: BLE001 - either stream can fail during settlement
-        return False
-    finally:
-        if blocking:
-            try:
-                os.set_blocking(fd, True)
-            except OSError:
-                pass
-
-
 def _settle_streams(status: int) -> int:
     for stream in (sys.stdout, sys.stderr):
-        if not _flush_stream(stream):
+        if not _flush_with_deadline(stream, EMIT_TIMEOUT_SECONDS):
             status = status or 1
     return status
 

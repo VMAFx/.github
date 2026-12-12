@@ -1278,7 +1278,7 @@ spec.loader.exec_module(module)
 
 reader, writer = os.pipe()
 stream = io.TextIOWrapper(
-    io.FileIO(writer, "w"), encoding="utf-8", write_through=True
+    io.BufferedWriter(io.FileIO(writer, "w")), encoding="utf-8", newline="\n"
 )
 os.set_blocking(writer, False)
 chunk = b"x" * 65536
@@ -1288,6 +1288,7 @@ while True:
     except BlockingIOError:
         break
 os.set_blocking(writer, True)
+stream.write("earlier ")
 
 started = time.monotonic()
 result = module._emit(stream, "pointer")
