@@ -25,6 +25,8 @@
 
   _A fork of [Netflix/vmaf](https://github.com/Netflix/vmaf) that [keeps the reference scores](https://github.com/VMAFx/vmafx/blob/master/docs/principles.md#31-netflix-golden-data-gate)_
 
+  **Community:** [Discord](https://discord.gg/xrNmh56vb7)
+
 </div>
 
 VMAFx is a fork of [Netflix/vmaf](https://github.com/Netflix/vmaf). Every pull request requires the [Netflix golden check](https://github.com/VMAFx/vmafx/blob/master/.github/workflows/tests-and-quality-gates.yml). It runs Netflix's reference tests when a change touches the scoring path. VMAFx has NVIDIA, Intel, AMD and Apple GPU paths. The cross-backend gate currently runs the SYCL `float_ssim` lane against the CPU result: the [exact twins](https://github.com/VMAFx/vmafx/blob/master/docs/development/cross-backend-exact-twins.md) return the same bits, and the rest are held to the [published tolerance](https://github.com/VMAFx/vmafx/blob/master/docs/development/cross-backend-gate.md#tolerance-contract). The [backend table](https://github.com/VMAFx/vmafx/blob/master/docs/backends/index.md) states the measured match per backend.
