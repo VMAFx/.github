@@ -11,8 +11,11 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import select
 import subprocess
 import sys
+import threading
+import time
 import traceback
 from collections.abc import Callable
 from pathlib import Path
@@ -23,6 +26,7 @@ HISTORY_PAGE = 100
 MAX_HISTORY_PAGES = 10
 MAX_RULESET_RULES = 1000
 GH_JSON_ERRORS = (ValueError, RecursionError)
+EMIT_TIMEOUT_SECONDS = 1.0
 
 
 class GhError(Exception):
@@ -458,25 +462,93 @@ def _emit_text(stream: TextIO, text: str) -> bool:
         return False
 
 
+def _flush_with_deadline(stream: TextIO | None, timeout: float) -> bool:
+    if stream is None or timeout <= 0:
+        return False
+    try:
+        if stream.closed:
+            return False
+    except Exception:  # noqa: BLE001 - a broken stream is a failed flush
+        return False
+    target = stream
+    result: list[bool] = []
+
+    def flush() -> None:
+        try:
+            target.flush()
+            result.append(True)
+        except Exception:  # noqa: BLE001 - a failed flush is a failed report
+            result.append(False)
+
+    thread = threading.Thread(target=flush, daemon=True)
+    thread.start()
+    thread.join(timeout)
+    if thread.is_alive():
+        return False
+    return bool(result and result[0])
+
+
+def _write_descriptor(fd: int, data: bytes, *, deadline: float) -> bool:
+    view = memoryview(data)
+    while view:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        try:
+            written = os.write(fd, view)
+        except BlockingIOError:
+            if os.name != "posix":
+                return False
+            poller = select.poll()
+            poller.register(fd, select.POLLOUT)
+            if not poller.poll(max(1, int(remaining * 1000))):
+                return False
+            continue
+        except InterruptedError:
+            continue
+        if written is None or written <= 0:
+            return False
+        view = view[written:]
+    return True
+
+
+def _write_descriptor_with_deadline(fd: int, data: bytes, deadline: float) -> bool:
+    if deadline <= time.monotonic():
+        return False
+    result: list[bool] = []
+
+    def write() -> None:
+        try:
+            result.append(_write_descriptor(fd, data, deadline=deadline))
+        except Exception:  # noqa: BLE001 - a failed report must not escape the thread
+            result.append(False)
+
+    # The raw write may block inside the kernel and cannot be interrupted
+    # portably. Keep the caller bounded; the daemon thread dies with the
+    # process when the caller exits after a failed report.
+    thread = threading.Thread(target=write, daemon=True)
+    thread.start()
+    remaining = deadline - time.monotonic()
+    if remaining > 0:
+        thread.join(remaining)
+    if thread.is_alive():
+        return False
+    return bool(result and result[0])
+
+
 def _emit_descriptor(stream: TextIO, fd: int, text: str) -> bool:
     try:
         if getattr(stream, "closed", False) is True:
             return False
-        stream.flush()
         raw_encoding = getattr(stream, "encoding", None)
         encoding = (
             raw_encoding if isinstance(raw_encoding, str) and raw_encoding else "utf-8"
         )
         data = (text + "\n").encode(encoding, errors="backslashreplace")
-        view = memoryview(data)
-        for _ in range(len(data)):
-            written = os.write(fd, view)
-            if written <= 0:
-                return False
-            view = view[written:]
-            if not view:
-                return True
-        return not view
+        deadline = time.monotonic() + EMIT_TIMEOUT_SECONDS
+        if not _flush_with_deadline(stream, deadline - time.monotonic()):
+            return False
+        return _write_descriptor_with_deadline(fd, data, deadline)
     except Exception:  # noqa: BLE001 - the pre-PUT pointer survives a failed report
         return False
 
@@ -681,12 +753,7 @@ def _cli(argv: list[str]) -> int:
 
 def _settle_streams(status: int) -> int:
     for stream in (sys.stdout, sys.stderr):
-        try:
-            if stream is None or stream.closed:
-                status = status or 1
-            else:
-                stream.flush()
-        except Exception:  # noqa: BLE001 - either stream can fail during settlement
+        if not _flush_with_deadline(stream, EMIT_TIMEOUT_SECONDS):
             status = status or 1
     return status
 
