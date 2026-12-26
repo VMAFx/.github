@@ -65,7 +65,7 @@ jobs:
           persist-credentials: false
 
       - name: Lint the profile and prove the rule
-        uses: docker://jdkato/vale:v3.32.0@sha256:2a88cb876a0713fbf4be3973285ef213360dbc8d8605414a8c83f06b6ce01d1b
+        uses: docker://jdkato/vale:v3.33.1@sha256:730cdabcecbf5f24705abd86daca6044a0a9ad6cdcb70b65351ffd44d9b23c12
         with:
           entrypoint: /bin/sh
           args: scripts/check-claims.sh
